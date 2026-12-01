@@ -1377,7 +1377,7 @@ fun SettingsScreen(appState: DesktopAppState) {
                     }
                     item {
                         SettingsCard("Acerca de miliMusic") {
-                            Text("miliMusic — Cliente nativo de YouTube Music para Android y Windows.", fontWeight = FontWeight.Medium)
+                            Text("miliMusic — Cliente nativo de YouTube Music para Windows.", fontWeight = FontWeight.Medium)
                             Text(
                                 "Basado en Metrolist • Compose Multiplatform Material 3 • Motor de audio libVLC • Licencia GPL-3.0.",
                                 style = MaterialTheme.typography.bodySmall,

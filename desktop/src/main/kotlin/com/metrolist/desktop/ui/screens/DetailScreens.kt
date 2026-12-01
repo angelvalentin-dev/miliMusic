@@ -432,18 +432,24 @@ fun PlaylistScreen(playlistId: String, isLocal: Boolean, appState: DesktopAppSta
 
     val localPlaylist: DesktopPlaylist? = allPlaylists.firstOrNull { it.id == playlistId }
 
-    LaunchedEffect(playlistId, isLocal, allPlaylists) {
-        loading = true
-        if (isLocal) {
-            localSongs = withContext(Dispatchers.IO) { appState.database.playlistSongs(playlistId) }
-        } else {
+    LaunchedEffect(playlistId, isLocal) {
+        if (!isLocal) {
+            loading = true
             YouTube.playlist(playlistId).onSuccess { p ->
                 remotePage = p
                 remoteSongs = p.songs.map { it.toDesktopSong() }
                 remoteContinuation = p.songsContinuation
             }
+            loading = false
         }
-        loading = false
+    }
+
+    LaunchedEffect(playlistId, isLocal, allPlaylists) {
+        if (isLocal) {
+            if (localSongs.isEmpty()) loading = true
+            localSongs = withContext(Dispatchers.IO) { appState.database.playlistSongs(playlistId) }
+            loading = false
+        }
     }
 
     if (loading) {
@@ -730,6 +736,15 @@ fun PodcastScreen(podcastId: String, appState: DesktopAppState) {
         }
     }
 
+    var savedPositions by remember(podcastId) { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    LaunchedEffect(episodes) {
+        savedPositions = withContext(Dispatchers.IO) {
+            episodes.mapNotNull { ep ->
+                appState.database.getSong(ep.id)?.playbackPosition?.let { ep.id to it }
+            }.toMap()
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(24.dp),
@@ -768,7 +783,7 @@ fun PodcastScreen(podcastId: String, appState: DesktopAppState) {
             }
         }
         itemsIndexed(episodes) { idx, ep ->
-            val savedPos = remember(ep.id) { appState.database.getSong(ep.id)?.playbackPosition }
+            val savedPos = savedPositions[ep.id]
             Column {
                 SongRowItem(
                     song = ep,

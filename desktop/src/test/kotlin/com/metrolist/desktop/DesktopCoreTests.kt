@@ -333,13 +333,70 @@ class DesktopCoreTests {
             assertEquals("10", headConn.getHeaderField("Content-Length"))
             headConn.disconnect()
 
+            val suffixRange = url.openConnection() as HttpURLConnection
+            suffixRange.setRequestProperty("Range", "bytes=-4")
+            assertEquals(206, suffixRange.responseCode)
+            assertEquals("bytes 6-9/10", suffixRange.getHeaderField("Content-Range"))
+            assertArrayEquals("6789".toByteArray(), suffixRange.inputStream.use { it.readBytes() })
+            suffixRange.disconnect()
+
             val badRange = url.openConnection() as HttpURLConnection
             badRange.setRequestProperty("Range", "bytes=99-120")
             assertEquals(416, badRange.responseCode)
             badRange.disconnect()
+
+            val traversalConn = URI("http://127.0.0.1:${proxy.port}/stream/..secret").toURL().openConnection() as HttpURLConnection
+            assertEquals(400, traversalConn.responseCode)
+            traversalConn.disconnect()
         } finally {
             proxy.close()
         }
+    }
+
+    @Test
+    fun `backup restore rejects corrupted non-sqlite database archives without wiping live data`() = runBlocking {
+        val dir = tempFolder.newFolder("corrupt_backup_test")
+        val dbFile = File(dir, "song.db")
+        val prefsFile = File(dir, "settings.preferences_pb")
+        val badArchive = File(dir, "corrupt.backup")
+
+        val db = DesktopDatabase(dbFile)
+        val prefs = DesktopPreferences(preferencesFile = prefsFile)
+        val service = BackupRestoreService(db, prefs, dbFile = dbFile, preferencesFile = prefsFile)
+        db.upsertSong(DesktopSong(id = "keep_me", title = "Must Survive", duration = 120))
+
+        java.util.zip.ZipOutputStream(badArchive.outputStream().buffered()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry(BackupRestoreService.DB_NAME))
+            zip.write("NOT_A_VALID_SQLITE_FILE".toByteArray())
+            zip.closeEntry()
+        }
+
+        val res = service.importBackup(badArchive)
+        assertTrue("Corrupt backup must fail", res.isFailure)
+        assertNotNull("Live database must remain intact", db.getSong("keep_me"))
+    }
+
+    @Test
+    fun `listen together decodeFourFields preserves raw binary f3Bytes with high-bit bytes`() {
+        val rawBinary = byteArrayOf(0x0A, 0x04, 0x52, 0x4F, 0x4F, 0x4D, 0xFF.toByte(), 0x80.toByte(), 0xFE.toByte())
+        // Manually build proto3 message: field 1="ABCD", field 2="u1", field 3=rawBinary, field 4=true
+        val out = java.io.ByteArrayOutputStream()
+        fun writeLenField(field: Int, data: ByteArray) {
+            out.write((field shl 3) or 2)
+            out.write(data.size)
+            out.write(data)
+        }
+        writeLenField(1, "ABCD".toByteArray())
+        writeLenField(2, "u1".toByteArray())
+        writeLenField(3, rawBinary)
+        out.write((4 shl 3) or 0)
+        out.write(1)
+
+        val decoded = com.metrolist.desktop.integrations.ListenTogetherProtoCodec.decodeFourFields(out.toByteArray())
+        assertEquals("ABCD", decoded.f1)
+        assertEquals("u1", decoded.f2)
+        assertArrayEquals(rawBinary, decoded.f3Bytes)
+        assertTrue(decoded.f4Bool)
     }
 
     @OptIn(androidx.compose.ui.InternalComposeUiApi::class)

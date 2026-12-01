@@ -1,13 +1,13 @@
 package com.metrolist.desktop.windows
 
 import com.metrolist.desktop.AppPaths
-import com.sun.jna.Callback
-import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.WString
+import com.sun.jna.win32.StdCallLibrary
+import java.util.concurrent.Executors
 
-interface SmtcNativeLibrary : Library {
-    interface ActionCallback : Callback {
+interface SmtcNativeLibrary : StdCallLibrary {
+    interface ActionCallback : StdCallLibrary.StdCallCallback {
         fun invoke(actionCode: Int)
     }
 
@@ -25,31 +25,52 @@ class WindowsSmtcManager(
     private val onPrevious: () -> Unit,
     private val onStop: () -> Unit,
 ) {
+    @Volatile
     private var lib: SmtcNativeLibrary? = null
+
+    @Volatile
     private var enabled: Boolean = true
+
+    @Volatile
     private var lastTimelineUpdateMs: Long = 0L
+
+    // Dedicated single-threaded MTA executor so WinRT COM apartment never collides with JVM/AWT STA threads
+    private val smtcExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "miliMusic-smtc-worker").apply { isDaemon = true }
+    }
+
+    // Separate executor for button actions so WinRT threadpool callbacks return immediately without blocking
+    private val actionExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "miliMusic-smtc-actions").apply { isDaemon = true }
+    }
 
     // Keep strong reference so GC never collects JNA callback while native DLL holds pointer
     private val callback = object : SmtcNativeLibrary.ActionCallback {
         override fun invoke(actionCode: Int) {
             if (!enabled) return
-            when (actionCode) {
-                ACTION_PLAY -> onPlay()
-                ACTION_PAUSE -> onPause()
-                ACTION_NEXT -> onNext()
-                ACTION_PREVIOUS -> onPrevious()
-                ACTION_STOP -> onStop()
+            runCatching {
+                actionExecutor.execute {
+                    if (!enabled) return@execute
+                    when (actionCode) {
+                        ACTION_PLAY -> onPlay()
+                        ACTION_PAUSE -> onPause()
+                        ACTION_NEXT -> onNext()
+                        ACTION_PREVIOUS -> onPrevious()
+                        ACTION_STOP -> onStop()
+                    }
+                }
             }
         }
     }
 
     init {
-        initNativeIfWindows()
+        if (AppPaths.isWindows) {
+            runCatching { smtcExecutor.execute { initNativeOnWorker() } }
+        }
     }
 
-    @Synchronized
-    private fun initNativeIfWindows() {
-        if (!AppPaths.isWindows || lib != null) return
+    private fun initNativeOnWorker() {
+        if (!AppPaths.isWindows || !enabled || lib != null) return
         val dll = AppPaths.bundledFile("milimusic_smtc.dll")
         if (dll != null && dll.exists()) {
             runCatching {
@@ -61,53 +82,92 @@ class WindowsSmtcManager(
         }
     }
 
-    @Synchronized
     fun setEnabled(enable: Boolean) {
         if (enabled == enable) return
         enabled = enable
-        if (!enable) {
-            runCatching { lib?.smtc_shutdown() }
-            lib = null
-        } else {
-            initNativeIfWindows()
+        if (!AppPaths.isWindows) return
+        runCatching {
+            smtcExecutor.execute {
+                if (!enable) {
+                    runCatching { lib?.smtc_shutdown() }
+                    lib = null
+                } else {
+                    initNativeOnWorker()
+                }
+            }
         }
     }
 
     fun updateMetadata(title: String, artist: String, album: String?, thumbnailUrl: String?) {
-        if (!enabled) return
+        if (!enabled || !AppPaths.isWindows) return
         runCatching {
-            lib?.smtc_update_metadata(
-                WString(title),
-                WString(artist),
-                WString(album.orEmpty()),
-                WString(thumbnailUrl.orEmpty()),
-            )
+            smtcExecutor.execute {
+                if (!enabled) return@execute
+                runCatching {
+                    lib?.smtc_update_metadata(
+                        WString(title),
+                        WString(artist),
+                        WString(album.orEmpty()),
+                        WString(thumbnailUrl.orEmpty()),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearMetadata() {
+        if (!enabled || !AppPaths.isWindows) return
+        runCatching {
+            smtcExecutor.execute {
+                runCatching {
+                    lib?.smtc_update_metadata(WString(""), WString(""), WString(""), WString(""))
+                    lib?.smtc_update_status(STATUS_CLOSED)
+                }
+            }
         }
     }
 
     fun updatePlaybackStatus(isPlaying: Boolean, hasTrack: Boolean) {
-        if (!enabled) return
+        if (!enabled || !AppPaths.isWindows) return
         val code = when {
-            !hasTrack -> STATUS_STOPPED
+            !hasTrack -> STATUS_CLOSED
             isPlaying -> STATUS_PLAYING
             else -> STATUS_PAUSED
         }
-        runCatching { lib?.smtc_update_status(code) }
+        runCatching {
+            smtcExecutor.execute {
+                if (!enabled) return@execute
+                runCatching { lib?.smtc_update_status(code) }
+            }
+        }
     }
 
     fun updateTimeline(positionMs: Long, durationMs: Long, force: Boolean = false) {
-        if (!enabled) return
+        if (!enabled || !AppPaths.isWindows) return
         val now = System.currentTimeMillis()
         if (!force && now - lastTimelineUpdateMs < 1_000L) return
         lastTimelineUpdateMs = now
-        runCatching { lib?.smtc_update_timeline(positionMs, durationMs) }
+        runCatching {
+            smtcExecutor.execute {
+                if (!enabled) return@execute
+                runCatching { lib?.smtc_update_timeline(positionMs, durationMs) }
+            }
+        }
     }
 
-    @Synchronized
     fun shutdown() {
         enabled = false
-        runCatching { lib?.smtc_shutdown() }
-        lib = null
+        if (AppPaths.isWindows) {
+            val future = runCatching {
+                smtcExecutor.submit {
+                    runCatching { lib?.smtc_shutdown() }
+                    lib = null
+                }
+            }.getOrNull()
+            runCatching { future?.get(1_000L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        }
+        runCatching { smtcExecutor.shutdownNow() }
+        runCatching { actionExecutor.shutdownNow() }
     }
 
     companion object {
@@ -120,5 +180,6 @@ class WindowsSmtcManager(
         private const val STATUS_STOPPED = 0
         private const val STATUS_PLAYING = 1
         private const val STATUS_PAUSED = 2
+        private const val STATUS_CLOSED = 3
     }
 }

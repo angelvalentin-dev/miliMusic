@@ -194,7 +194,10 @@ class DesktopDiscordRpc(
     private var gatewaySocket: WebSocket? = null
     private var heartbeatJob: Job? = null
     private var activeGatewayToken: String? = null
+    @Volatile
     private var gatewayReady: Boolean = false
+    @Volatile
+    private var pendingGatewayPayload: String? = null
     private val lastGatewaySeq = AtomicReference<Long?>(null)
     private var lastStatus: String = "online"
 
@@ -443,8 +446,6 @@ class DesktopDiscordRpc(
         endMs: Long?,
         status: String,
     ) {
-        ensureGatewayConnected(token)
-        if (!gatewayReady) return
         val payload = buildJsonObject {
             put("op", 3)
             put(
@@ -477,6 +478,12 @@ class DesktopDiscordRpc(
                 },
             )
         }.toString()
+        ensureGatewayConnected(token)
+        if (!gatewayReady) {
+            pendingGatewayPayload = payload
+            return
+        }
+        pendingGatewayPayload = null
         runCatching { gatewaySocket?.send(payload) }
     }
 
@@ -521,6 +528,10 @@ class DesktopDiscordRpc(
                             if (obj["t"]?.jsonPrimitive?.contentOrNull == "READY") {
                                 gatewayReady = true
                                 _connected.value = true
+                                pendingGatewayPayload?.let { pending ->
+                                    pendingGatewayPayload = null
+                                    runCatching { webSocket.send(pending) }
+                                }
                             }
                         }
                     }
@@ -555,6 +566,7 @@ class DesktopDiscordRpc(
         heartbeatJob?.cancel()
         heartbeatJob = null
         gatewayReady = false
+        pendingGatewayPayload = null
         lastGatewaySeq.set(null)
         runCatching { gatewaySocket?.close(1000, null) }
         gatewaySocket = null
@@ -565,8 +577,21 @@ class DesktopDiscordRpc(
     fun shutdown() {
         synchronized(ipcLock) {
             runCatching {
-                if (ipcPipe != null) {
-                    sendWindowsIpcClear()
+                val pipe = ipcPipe
+                if (pipe != null) {
+                    // Best-effort clear without blocking on readIpcFrame during app exit
+                    val cmd = buildJsonObject {
+                        put("cmd", "SET_ACTIVITY")
+                        put(
+                            "args",
+                            buildJsonObject {
+                                put("pid", ProcessHandle.current().pid().toInt())
+                                put("activity", JsonNull)
+                            },
+                        )
+                        put("nonce", UUID.randomUUID().toString())
+                    }.toString()
+                    writeIpcFrame(pipe, 1, cmd)
                 }
             }
             closeIpcPipeLocked()

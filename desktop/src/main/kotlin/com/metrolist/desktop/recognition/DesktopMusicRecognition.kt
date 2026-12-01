@@ -181,6 +181,7 @@ object DesktopShazamSignatureGenerator {
                 val peakBefore = ln(max(1.0 / 64.0, fftMinus46[binPos - 1])) * 1477.3 + 6144
                 val peakAfter = ln(max(1.0 / 64.0, fftMinus46[binPos + 1])) * 1477.3 + 6144
                 val v1 = peakMag * 2 - peakBefore - peakAfter
+                if (v1 <= 1e-9) continue
                 val v2 = (peakAfter - peakBefore) * 32 / v1
                 val correctedBin = binPos * 64.0 + v2
                 val freqHz = correctedBin * (16000.0 / 2.0 / 1024.0 / 64.0)
@@ -344,6 +345,10 @@ class DesktopMusicRecognizer(
             try {
                 val (pcmBytes, sampleRate) = captureMicrophone(durationSeconds)
                 if (!isActive) return@launch
+                if (pcmBytes.size < 2) {
+                    _state.value = RecognitionState.Error("No se capturó audio desde el micrófono")
+                    return@launch
+                }
                 _state.value = RecognitionState.Processing
                 val pcm16k = DesktopShazamSignatureGenerator.resampleTo16kMono(pcmBytes, sampleRate)
                 val sig = DesktopShazamSignatureGenerator.fromI16(pcm16k)

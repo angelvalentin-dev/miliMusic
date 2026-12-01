@@ -67,10 +67,13 @@ object DesktopUpdater {
     }
 
     suspend fun checkForUpdate(forceRefresh: Boolean = false): Result<Pair<DesktopReleaseInfo?, Boolean>> =
-        fetchReleases(forceRefresh).map { releases ->
-            val latest = releases.firstOrNull()
-            val hasUpdate = latest != null && isUpdateAvailable(CURRENT_VERSION, latest.displayVersion)
-            latest to hasUpdate
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val repoReleases = fetchFromUrl("$REPO_RELEASES_API?per_page=10")
+                val latest = repoReleases.firstOrNull()
+                val hasUpdate = latest != null && isUpdateAvailable(CURRENT_VERSION, latest.displayVersion)
+                latest to hasUpdate
+            }
         }
 
     private fun fetchFromUrl(url: String): List<DesktopReleaseInfo> {

@@ -68,7 +68,13 @@ object DesktopLyricsCardRenderer {
             val padX = 88
             var textStartX = padX
             val artImage = thumbnailUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                runCatching { ImageIO.read(URI.create(url).toURL()) }.getOrNull()
+                runCatching {
+                    val conn = URI.create(url).toURL().openConnection().apply {
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
+                    }
+                    conn.getInputStream().use { ImageIO.read(it) }
+                }.getOrNull()
             }
             if (artImage != null) {
                 val clip = RoundRectangle2D.Double(padX.toDouble(), 88.0, artSize.toDouble(), artSize.toDouble(), 28.0, 28.0)

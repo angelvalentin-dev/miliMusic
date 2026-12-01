@@ -54,27 +54,39 @@ class DownloadManager(
 
     fun download(song: DesktopSong) {
         if (activeJobs.containsKey(song.id)) return
-        _downloading.update { it + (song.id to 0f) }
 
-        val job = scope.launch {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var partFile: File? = null
             try {
+                _downloading.update { it + (song.id to 0f) }
                 concurrencyGate.withPermit {
                     database.upsertSong(song)
                     val quality = qualityProvider()
                     var resolved = resolver.resolve(song.id, quality).getOrThrow()
                     val dir = downloadsDirProvider().apply { mkdirs() }
-                    val ext = if (resolved.mimeType.contains("mp4", ignoreCase = true)) "m4a" else "webm"
-                    val tmp = File(dir, "${song.id}.$ext.part")
-                    partFile = tmp
-                    val finalFile = File(dir, "${song.id}.$ext")
 
+                    var finalFile: File
                     var attempt = 0
                     while (true) {
+                        val ext = if (resolved.mimeType.contains("mp4", ignoreCase = true)) "m4a" else "webm"
+                        val tmp = File(dir, "${song.id}.$ext.part")
+                        val prevPart = partFile
+                        if (prevPart != null && prevPart != tmp) {
+                            prevPart.delete()
+                        }
+                        partFile = tmp
+                        finalFile = File(dir, "${song.id}.$ext")
                         try {
-                            downloadStreamToFile(song.id, resolved, tmp)
+                            downloadStreamToFile(song.id, resolved, tmp) {
+                                kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                                    if (!kotlinx.coroutines.Job.let { ctx[it]?.isActive != false }) {
+                                        throw CancellationException("Download cancelled")
+                                    }
+                                }
+                            }
                             break
                         } catch (e: HttpRejectedException) {
+                            tmp.delete()
                             if (attempt >= 1) throw e
                             attempt++
                             resolver.markClientFailed(song.id, resolved.clientName)
@@ -83,7 +95,8 @@ class DownloadManager(
                         }
                     }
 
-                    Files.move(tmp.toPath(), finalFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    val completedTmp = checkNotNull(partFile) { "Missing temp file for ${song.id}" }
+                    Files.move(completedTmp.toPath(), finalFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
                     database.setDownloaded(song, true)
                 }
             } catch (ce: CancellationException) {
@@ -97,10 +110,19 @@ class DownloadManager(
                 _downloading.update { it - song.id }
             }
         }
-        activeJobs[song.id] = job
+        if (activeJobs.putIfAbsent(song.id, job) == null) {
+            job.start()
+        } else {
+            job.cancel()
+        }
     }
 
-    private fun downloadStreamToFile(songId: String, resolved: ResolvedStream, tmp: File) {
+    private suspend fun downloadStreamToFile(
+        songId: String,
+        resolved: ResolvedStream,
+        tmp: File,
+        checkActive: suspend () -> Unit,
+    ) {
         val totalBytes = resolved.contentLengthBytes ?: -1L
         val chunkSize = if (resolved.rangeChunkSizeBytes > 0L) resolved.rangeChunkSizeBytes else 8L * 1024L * 1024L
         var lastReportMs = 0L
@@ -119,6 +141,7 @@ class DownloadManager(
             if ((resolved.requireBoundedRange || resolved.useRangeChunks) && totalBytes > 0L) {
                 var offset = 0L
                 while (offset < totalBytes) {
+                    checkActive()
                     val end = minOf(offset + chunkSize - 1, totalBytes - 1)
                     val req = Request.Builder().url(resolved.url).apply {
                         resolved.headers.forEach { (k, v) -> header(k, v) }
@@ -130,6 +153,7 @@ class DownloadManager(
                         resp.body.byteStream().use { input ->
                             val buf = ByteArray(32 * 1024)
                             while (true) {
+                                checkActive()
                                 val read = input.read(buf)
                                 if (read == -1) break
                                 out.write(buf, 0, read)
@@ -151,6 +175,7 @@ class DownloadManager(
                     resp.body.byteStream().use { input ->
                         val buf = ByteArray(32 * 1024)
                         while (true) {
+                            checkActive()
                             val read = input.read(buf)
                             if (read == -1) break
                             out.write(buf, 0, read)

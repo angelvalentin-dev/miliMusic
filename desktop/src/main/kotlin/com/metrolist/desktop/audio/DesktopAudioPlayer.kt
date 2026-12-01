@@ -141,19 +141,20 @@ class DesktopAudioPlayer(
     private var vlcEqualizer: Equalizer? = null
     private var positionJob: Job? = null
     private var playTrackJob: Job? = null
-    private var recordedCurrentPlay: Boolean = false
-    private var pendingRestoredSeekMs: Long = 0L
-    private var startedCurrentMedia: Boolean = false
-    private var fetchingAutoplay: Boolean = false
+    @Volatile private var recordedCurrentPlay: Boolean = false
+    @Volatile private var pendingRestoredSeekMs: Long = 0L
+    @Volatile private var startedCurrentMedia: Boolean = false
+    @Volatile private var fetchingAutoplay: Boolean = false
     private var restoredQueueOnce: Boolean = false
-    private var crossfadeActive: Boolean = false
-    private var crossfadeScale: Float = 1f
-    private var sleepFadeScale: Float = 1f
+    @Volatile private var crossfadeActive: Boolean = false
+    @Volatile private var crossfadeScale: Float = 1f
+    @Volatile private var sleepFadeScale: Float = 1f
     private var lastAutoSleepCheckMin: Int = -1
     private var lastScheduledSleepDateKey: String = ""
-    private var consecutiveErrors: Int = 0
-    private var pausedByMute: Boolean = false
-    private var shuffleHistory = ArrayDeque<Int>()
+    @Volatile private var consecutiveErrors: Int = 0
+    @Volatile private var pausedByMute: Boolean = false
+    private val shuffleLock = Any()
+    private val shuffleHistory = ArrayDeque<Int>()
 
     init {
         initVlc()
@@ -192,19 +193,24 @@ class DesktopAudioPlayer(
                     override fun playing(mediaPlayer: MediaPlayer) {
                         consecutiveErrors = 0
                         _state.update { it.copy(isPlaying = true, isBuffering = false, errorMessage = null) }
-                        if (pendingRestoredSeekMs > 0L) {
-                            val target = pendingRestoredSeekMs
+                        val seekTarget = pendingRestoredSeekMs
+                        if (seekTarget > 0L) {
                             pendingRestoredSeekMs = 0L
-                            runCatching { mediaPlayer.controls().setTime(target) }
                         }
-                        applySpeedToPlayer()
-                        applyEqualizerToPlayer()
-                        applyVolumeToPlayer()
+                        // Per vlcj 4.x thread model, NEVER call back into LibVLC synchronously from native event callbacks.
+                        mediaPlayer.submit {
+                            if (seekTarget > 0L) {
+                                runCatching { mediaPlayer.controls().setTime(seekTarget) }
+                            }
+                            applySpeedToPlayer()
+                            applyEqualizerToPlayer()
+                            applyVolumeToPlayer()
+                        }
                     }
 
                     override fun paused(mediaPlayer: MediaPlayer) {
                         _state.update { it.copy(isPlaying = false, isBuffering = false) }
-                        saveEpisodePositionIfNeeded()
+                        scope.launch { saveEpisodePositionIfNeeded() }
                         persistQueueSnapshot()
                     }
 
@@ -351,11 +357,17 @@ class DesktopAudioPlayer(
             }
             return
         }
-        val nextIdx = computeNextIndex(st) ?: return
-        val currAlbum = st.currentSong?.albumId
-        val nextAlbum = st.queue.getOrNull(nextIdx)?.albumId
-        if (cfg.crossfadeGapless && !currAlbum.isNullOrBlank() && currAlbum == nextAlbum) {
-            return
+        val hasNext = (st.shuffle && st.queue.size > 1) ||
+            st.currentIndex + 1 < st.queue.size ||
+            (st.repeatMode == RepeatMode.ALL && st.queue.isNotEmpty())
+        if (!hasNext) return
+        if (!st.shuffle && cfg.crossfadeGapless) {
+            val nextIdx = computeNextIndex(st)
+            val currAlbum = st.currentSong?.albumId
+            val nextAlbum = nextIdx?.let { st.queue.getOrNull(it)?.albumId }
+            if (!currAlbum.isNullOrBlank() && currAlbum == nextAlbum) {
+                return
+            }
         }
         val fadeMs = (cfg.crossfadeDurationSec * 1000f).toLong().coerceIn(1_000L, 15_000L)
         val remaining = lenMs - posMs
@@ -363,10 +375,14 @@ class DesktopAudioPlayer(
             crossfadeScale = (remaining.toFloat() / fadeMs.toFloat()).coerceIn(0.08f, 1f)
             applyVolumeToPlayer()
             if (remaining <= 450L && !crossfadeActive) {
+                val targetIdx = computeNextIndex(st) ?: return
                 crossfadeActive = true
                 scope.launch {
-                    jumpToIndex(nextIdx, fadeInMs = (fadeMs / 2L).coerceIn(400L, 3000L))
-                    crossfadeActive = false
+                    try {
+                        jumpToIndex(targetIdx, fadeInMs = (fadeMs / 2L).coerceIn(400L, 3000L))
+                    } finally {
+                        crossfadeActive = false
+                    }
                 }
             }
         } else if (crossfadeScale != 1f && !crossfadeActive) {
@@ -488,7 +504,7 @@ class DesktopAudioPlayer(
         val finalQueue = if (shuffled && cfg.shufflePlaylistFirst) deduped.shuffled() else deduped
         val safeIndex = if (shuffled && cfg.shufflePlaylistFirst) 0 else startIndex.coerceIn(0, finalQueue.lastIndex)
         pendingRestoredSeekMs = 0L
-        shuffleHistory.clear()
+        synchronized(shuffleLock) { shuffleHistory.clear() }
         val keepShuffle = if (shuffled) true else if (cfg.persistentShuffleAcrossQueues) _state.value.shuffle else false
         _state.update {
             it.copy(
@@ -559,8 +575,10 @@ class DesktopAudioPlayer(
 
     fun playNext(song: DesktopSong) {
         val preventDup = settingsProvider().preventDuplicateTracksInQueue
+        var shouldStart = false
         _state.update { st ->
             if (st.queue.isEmpty()) {
+                shouldStart = true
                 return@update st.copy(queue = listOf(song), currentIndex = 0)
             }
             if (preventDup && st.queue.any { it.id == song.id }) return@update st
@@ -569,7 +587,7 @@ class DesktopAudioPlayer(
             st.copy(queue = updated)
         }
         persistQueueSnapshot()
-        if (_state.value.queue.size == 1) startCurrentTrack()
+        if (shouldStart) startCurrentTrack()
     }
 
     fun addToQueue(song: DesktopSong) {
@@ -809,8 +827,10 @@ class DesktopAudioPlayer(
         val st = _state.value
         if (st.queue.isEmpty()) return
         if (st.currentIndex in st.queue.indices) {
-            shuffleHistory.addLast(st.currentIndex)
-            if (shuffleHistory.size > 50) shuffleHistory.removeFirst()
+            synchronized(shuffleLock) {
+                shuffleHistory.addLast(st.currentIndex)
+                if (shuffleHistory.size > 50) shuffleHistory.removeFirst()
+            }
         }
         val nextIndex = computeNextIndex(st)
         if (nextIndex != null) {
@@ -827,8 +847,13 @@ class DesktopAudioPlayer(
             seekTo(0L)
             return
         }
+        val historyPrev = if (st.shuffle) {
+            synchronized(shuffleLock) {
+                if (shuffleHistory.isNotEmpty()) shuffleHistory.removeLast().coerceIn(0, st.queue.lastIndex) else null
+            }
+        } else null
         val prevIndex = when {
-            st.shuffle && shuffleHistory.isNotEmpty() -> shuffleHistory.removeLast().coerceIn(0, st.queue.lastIndex)
+            historyPrev != null -> historyPrev
             st.currentIndex - 1 >= 0 -> st.currentIndex - 1
             st.repeatMode == RepeatMode.ALL -> st.queue.lastIndex
             else -> {
@@ -890,8 +915,10 @@ class DesktopAudioPlayer(
     }
 
     fun toggleMute() {
-        val nextMuted = !_state.value.isMuted
-        _state.update { it.copy(isMuted = nextMuted) }
+        val st = _state.value
+        val nextMuted = !st.isMuted
+        val restoredVol = if (!nextMuted && st.volume <= 0.001f) 0.5f else st.volume
+        _state.update { it.copy(isMuted = nextMuted, volume = restoredVol) }
         applyVolumeToPlayer()
         if (settingsProvider().pauseOnMute) {
             if (nextMuted && _state.value.isPlaying) {

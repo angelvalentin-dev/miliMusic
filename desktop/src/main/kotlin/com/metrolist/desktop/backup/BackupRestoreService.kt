@@ -93,6 +93,8 @@ class BackupRestoreService(
                     }
                 } finally {
                     tmp.delete()
+                    File("${tmp.absolutePath}-wal").delete()
+                    File("${tmp.absolutePath}-shm").delete()
                 }
             }
             BackupPreview(
@@ -127,6 +129,10 @@ class BackupRestoreService(
                 }
             }
             val validDb = dbBytes ?: error("Invalid backup archive: missing $DB_NAME")
+            val sqliteHeader = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+            require(validDb.size >= sqliteHeader.size && validDb.copyOfRange(0, sqliteHeader.size).contentEquals(sqliteHeader)) {
+                "Invalid backup archive: $DB_NAME is not a valid SQLite database"
+            }
             database.replaceDatabaseFile(validDb)
             prefsBytes?.let { preferences.importFromBytes(it) }
             aliasesJson?.let { ArtistAliasStore.restore(ArtistAliasStore.deserialize(it)) }

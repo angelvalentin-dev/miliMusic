@@ -210,6 +210,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_SIZE:
             ResizeWebView();
             return 0;
+        case WM_SETFOCUS:
+            if (g_controller) {
+                g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            return 0;
         case WM_TIMER:
             if (wParam == kPollTimerId) {
                 PollYouTubeMusicConfig();
@@ -220,6 +225,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd, kPollTimerId);
+            if (g_controller) {
+                g_controller->Close();
+            }
             PostQuitMessage(0);
             return 0;
         default:
@@ -331,6 +339,19 @@ void InitWebView2() {
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdShow) {
     if (lpCmdLine && wcsstr(lpCmdLine, L"--switch") != nullptr) {
         g_switchChannel = true;
+    }
+
+    // Enable Per-Monitor DPI Awareness v2 for sharp High-DPI rendering on Windows 10/11
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+        using SetDpiCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
+        auto setDpiCtx = reinterpret_cast<SetDpiCtxFn>(
+            GetProcAddress(user32, "SetProcessDpiAwarenessContext")
+        );
+        if (setDpiCtx) {
+            setDpiCtx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        } else {
+            SetProcessDPIAware();
+        }
     }
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

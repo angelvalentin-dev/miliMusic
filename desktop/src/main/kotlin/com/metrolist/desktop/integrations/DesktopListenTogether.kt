@@ -480,23 +480,34 @@ object ListenTogetherProtoCodec {
         return LtSuggestion(sid, uid, uname, track)
     }
 
-    data class DecodedStringsAndState(val f1: String, val f2: String, val f3: String, val f4Bytes: ByteArray, val f4Bool: Boolean)
+    data class DecodedStringsAndState(
+        val f1: String,
+        val f2: String,
+        val f3: String,
+        val f3Bytes: ByteArray,
+        val f4Bytes: ByteArray,
+        val f4Bool: Boolean,
+    )
 
     fun decodeFourFields(bytes: ByteArray): DecodedStringsAndState {
         val r = ProtoReader(bytes)
-        var f1 = ""; var f2 = ""; var f3 = ""; var f4Bytes = ByteArray(0); var f4Bool = false
+        var f1 = ""; var f2 = ""; var f3 = ""; var f3Bytes = ByteArray(0); var f4Bytes = ByteArray(0); var f4Bool = false
         while (r.hasRemaining) {
             val (field, wire) = r.readTag() ?: break
             when {
                 field == 1 && wire == 2 -> f1 = r.readString()
                 field == 2 && wire == 2 -> f2 = r.readString()
-                field == 3 && wire == 2 -> f3 = r.readString()
+                field == 3 && wire == 2 -> {
+                    val raw = r.readBytes()
+                    f3Bytes = raw
+                    f3 = String(raw, Charsets.UTF_8)
+                }
                 field == 4 && wire == 2 -> f4Bytes = r.readBytes()
                 field == 4 && wire == 0 -> f4Bool = r.readBool()
                 else -> r.skipField(wire)
             }
         }
-        return DecodedStringsAndState(f1, f2, f3, f4Bytes, f4Bool)
+        return DecodedStringsAndState(f1, f2, f3, f3Bytes, f4Bytes, f4Bool)
     }
 }
 
@@ -525,8 +536,8 @@ class DesktopListenTogetherManager(
     private var lastServerUrl: String = "wss://metroserverx.meowery.eu/ws"
     private val pingSeq = AtomicLong(0L)
     private val revisionCounter = AtomicLong(1L)
-    @Volatile
-    private var applyingRemoteSync: Boolean = false
+    private val applyingRemoteSyncDepth = java.util.concurrent.atomic.AtomicInteger(0)
+    private val applyingRemoteSync: Boolean get() = applyingRemoteSyncDepth.get() > 0
     @Volatile
     private var manualDisconnect: Boolean = false
 
@@ -852,7 +863,7 @@ class DesktopListenTogetherManager(
             }
             "reconnected" -> {
                 val f = ListenTogetherProtoCodec.decodeFourFields(payload)
-                val roomState = if (f.f3.isNotEmpty()) ListenTogetherProtoCodec.decodeRoomState(f.f3.toByteArray(Charsets.ISO_8859_1)) else null
+                val roomState = if (f.f3Bytes.isNotEmpty()) ListenTogetherProtoCodec.decodeRoomState(f.f3Bytes) else null
                 _state.update {
                     it.copy(
                         roomCode = f.f1,
@@ -935,7 +946,7 @@ class DesktopListenTogetherManager(
 
     private fun applyRemoteTrackAndState(track: LtTrackInfo, isPlaying: Boolean, positionMs: Long) {
         scope.launch {
-            applyingRemoteSync = true
+            applyingRemoteSyncDepth.incrementAndGet()
             try {
                 val song = track.toDesktopSong()
                 if (audioPlayer.state.value.currentSong?.id != song.id) {
@@ -946,14 +957,14 @@ class DesktopListenTogetherManager(
                 if (isPlaying) audioPlayer.resume() else audioPlayer.pause()
             } finally {
                 delay(300L)
-                applyingRemoteSync = false
+                applyingRemoteSyncDepth.decrementAndGet()
             }
         }
     }
 
     private fun applyRemotePlaybackAction(act: ListenTogetherProtoCodec.DecodedPlaybackAction) {
         scope.launch {
-            applyingRemoteSync = true
+            applyingRemoteSyncDepth.incrementAndGet()
             try {
                 when (act.action) {
                     "change_track" -> {
@@ -994,7 +1005,7 @@ class DesktopListenTogetherManager(
                 }
             } finally {
                 delay(300L)
-                applyingRemoteSync = false
+                applyingRemoteSyncDepth.decrementAndGet()
             }
         }
     }

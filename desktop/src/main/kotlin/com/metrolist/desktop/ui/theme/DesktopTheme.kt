@@ -74,7 +74,11 @@ fun rememberArtworkSeedColor(
         }
         val color = withContext(Dispatchers.IO) {
             runCatching {
-                val image = URI(thumbnailUrl).toURL().openStream().use { ImageIO.read(it) }
+                val conn = URI(thumbnailUrl).toURL().openConnection().apply {
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                }
+                val image = conn.getInputStream().use { ImageIO.read(it) }
                     ?: return@runCatching fallback
                 val w = image.width.coerceAtMost(48)
                 val h = image.height.coerceAtMost(48)

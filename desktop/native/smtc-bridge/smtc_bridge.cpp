@@ -120,6 +120,11 @@ __declspec(dllexport) void __stdcall smtc_update_metadata(
 
     try {
         auto updater = g_smtc.DisplayUpdater();
+        if ((!title || !*title) && (!artist || !*artist)) {
+            updater.ClearAll();
+            updater.Update();
+            return;
+        }
         updater.Type(MediaPlaybackType::Music);
         auto props = updater.MusicProperties();
         props.Title(title ? title : L"");
@@ -150,6 +155,9 @@ __declspec(dllexport) void __stdcall smtc_update_status(int statusCode) {
                 break;
             case STATUS_PAUSED:
                 g_smtc.PlaybackStatus(MediaPlaybackStatus::Paused);
+                break;
+            case 3:  // STATUS_CLOSED
+                g_smtc.PlaybackStatus(MediaPlaybackStatus::Closed);
                 break;
             case STATUS_STOPPED:
             default:
@@ -183,6 +191,8 @@ __declspec(dllexport) void __stdcall smtc_shutdown() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_initialized) return;
 
+    g_initialized = false;
+    g_callback = nullptr;
     try {
         if (g_smtc) {
             g_smtc.ButtonPressed(g_buttonToken);
@@ -195,8 +205,6 @@ __declspec(dllexport) void __stdcall smtc_shutdown() {
     }
     g_smtc = nullptr;
     g_player = nullptr;
-    g_callback = nullptr;
-    g_initialized = false;
 }
 
 }  // extern "C"

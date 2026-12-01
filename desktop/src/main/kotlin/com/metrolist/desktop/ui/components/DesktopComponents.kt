@@ -639,10 +639,7 @@ fun AddToPlaylistDialog(appState: DesktopAppState) {
                         enabled = newName.isNotBlank(),
                         onClick = {
                             val nameToCreate = newName.trim()
-                            scope.launch(Dispatchers.IO) {
-                                val created = appState.database.createPlaylist(nameToCreate)
-                                appState.addSongsToPlaylist(created, songs)
-                            }
+                            appState.createPlaylistAndAddSongs(nameToCreate, songs, syncToYtm = syncToYtm)
                             appState.closePlaylistPicker()
                         },
                     ) { Text("Crear") }

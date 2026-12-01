@@ -331,6 +331,9 @@ class DesktopAppState {
                         }
                     } else {
                         _currentLyrics.value = null
+                        if (st.enableSmtc) {
+                            smtcManager.clearMetadata()
+                        }
                     }
                 }
                 if (playingChanged && st.enableSmtc) {
@@ -679,6 +682,28 @@ class DesktopAppState {
             }
             database.createPlaylist(trimmed)
             showStatus("Playlist local creada: $trimmed")
+        }
+    }
+
+    fun createPlaylistAndAddSongs(name: String, songs: List<DesktopSong>, syncToYtm: Boolean = false) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            val playlist = if (syncToYtm && _settings.value.isLoggedIn) {
+                val remoteId = runCatching { YouTube.createPlaylist(trimmed) }.getOrNull()
+                if (!remoteId.isNullOrBlank()) {
+                    DesktopPlaylist(id = remoteId, name = trimmed, browseId = remoteId, isEditable = true, isLocal = false).also {
+                        database.upsertRemotePlaylist(it)
+                    }
+                } else {
+                    database.createPlaylist(trimmed)
+                }
+            } else {
+                database.createPlaylist(trimmed)
+            }
+            if (songs.isNotEmpty()) {
+                addSongsToPlaylist(playlist, songs)
+            }
         }
     }
 

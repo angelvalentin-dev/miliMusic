@@ -16,10 +16,21 @@ object AppPaths {
         File(base, "miliMusic").apply { mkdirs() }
     }
 
+    val localDataDir: File by lazy {
+        val base = if (isWindows) {
+            System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }?.let(::File)
+                ?: File(System.getProperty("user.home"), "AppData/Local")
+        } else {
+            System.getenv("XDG_CACHE_HOME")?.takeIf { it.isNotBlank() }?.let(::File)
+                ?: File(System.getProperty("user.home"), ".cache")
+        }
+        File(base, "miliMusic").apply { mkdirs() }
+    }
+
     val dbFile: File by lazy { File(dataDir, "song.db") }
     val preferencesFile: File by lazy { File(dataDir, "settings.preferences_pb") }
-    val songCacheDir: File by lazy { File(dataDir, "cache/songs").apply { mkdirs() } }
-    val imageCacheDir: File by lazy { File(dataDir, "cache/images").apply { mkdirs() } }
+    val songCacheDir: File by lazy { File(localDataDir, "cache/songs").apply { mkdirs() } }
+    val imageCacheDir: File by lazy { File(localDataDir, "cache/images").apply { mkdirs() } }
     val defaultDownloadsDir: File by lazy {
         File(File(System.getProperty("user.home"), "Music"), "miliMusic").apply { mkdirs() }
     }

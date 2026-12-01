@@ -30,9 +30,9 @@ CREATE TABLE IF NOT EXISTS `recognition_history` (`id` INTEGER PRIMARY KEY AUTOI
 CREATE INDEX IF NOT EXISTS `index_recognition_history_trackId` ON `recognition_history` (`trackId`);
 CREATE TABLE IF NOT EXISTS `speed_dial_item` (`id` TEXT NOT NULL, `secondaryId` TEXT, `title` TEXT NOT NULL, `subtitle` TEXT, `subtitleIds` TEXT, `thumbnailUrl` TEXT, `type` TEXT NOT NULL, `explicit` INTEGER NOT NULL, `createDate` INTEGER NOT NULL, `albumId` TEXT, `albumName` TEXT, PRIMARY KEY(`id`));
 CREATE TABLE IF NOT EXISTS `podcast` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `author` TEXT, `thumbnailUrl` TEXT, `channelId` TEXT, `bookmarkedAt` INTEGER, `lastUpdateTime` INTEGER NOT NULL, `libraryAddToken` TEXT, `libraryRemoveToken` TEXT, PRIMARY KEY(`id`));
-CREATE VIEW `sorted_song_artist_map` AS SELECT * FROM song_artist_map ORDER BY position;
-CREATE VIEW `sorted_song_album_map` AS SELECT * FROM song_album_map ORDER BY `index`;
-CREATE VIEW `playlist_song_map_preview` AS SELECT * FROM playlist_song_map WHERE position <= 3 ORDER BY position;
+CREATE VIEW IF NOT EXISTS `sorted_song_artist_map` AS SELECT * FROM song_artist_map ORDER BY position;
+CREATE VIEW IF NOT EXISTS `sorted_song_album_map` AS SELECT * FROM song_album_map ORDER BY `index`;
+CREATE VIEW IF NOT EXISTS `playlist_song_map_preview` AS SELECT * FROM playlist_song_map WHERE position <= 3 ORDER BY position;
 CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);
 INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'bcf76ed36a3cb785f239e5cfbd28440e');
 PRAGMA user_version = 38;
