@@ -1,0 +1,14 @@
+Efectos 8D de miliMusic: motor basado en Resonance Audio de Google
+===================================================================
+Los archivos de app/src/main/kotlin/com/metrolist/music/playback/audio/resonance/ son un port a Kotlin de partes de
+Resonance Audio (https://github.com/resonance-audio/resonance-audio), Copyright Google Inc., Apache License 2.0:
+codificación ambisónica (SN3D/ACN), decodificador binaural con HRIR en armónicos esféricos, reflexiones tempranas,
+reverberación espectral con compensador de inicio, efecto de campo cercano y atenuación por distancia.
+
+ResonanceTables.kt contiene datos de Resonance Audio sin modificar:
+- sh_hrir_order_1/2/3.wav: HRIR derivadas de la base SADIE HRTF (Universidad de York), sujeto 002 (KU100), licencia
+  Apache 2.0 en el repositorio de Resonance Audio. http://www.york.ac.uk/sadie-project/binaural.html
+- Tablas kSpreadCoeffs, kSpectralReverbFeedback, kMagnitudeCompensation, kCurveCorrectionMultipliers,
+  kLowCorrectionCurve y kHighCorrectionCurve.
+
+Licencia Apache 2.0: http://www.apache.org/licenses/LICENSE-2.0
