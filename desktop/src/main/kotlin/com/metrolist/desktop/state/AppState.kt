@@ -39,6 +39,26 @@ import com.metrolist.desktop.util.DesktopReleaseInfo
 import com.metrolist.desktop.util.DesktopUpdater
 import com.metrolist.desktop.util.ParsedYouTubeLink
 import com.metrolist.desktop.windows.WindowsSmtcManager
+import com.metrolist.desktop.audio.DesktopAudioDspChain
+import com.metrolist.desktop.audio.DesktopAudioDspConfig
+import com.metrolist.desktop.audio.WindowsDeviceProfileManager
+import com.metrolist.desktop.features.DesktopAbRepeat
+import com.metrolist.desktop.features.DesktopAppLockManager
+import com.metrolist.desktop.features.DesktopHearingCareTracker
+import com.metrolist.desktop.features.DesktopLinkedDevicesStore
+import com.metrolist.desktop.features.DesktopLocalMusicScanner
+import com.metrolist.desktop.features.DesktopLuaAssistant
+import com.metrolist.desktop.features.DesktopMicAwarenessService
+import com.metrolist.desktop.features.DesktopNearbyLanDiscovery
+import com.metrolist.desktop.features.DesktopPersonalRadioConfig
+import com.metrolist.desktop.features.DesktopProductivityStore
+import com.metrolist.desktop.features.DesktopProfileManager
+import com.metrolist.desktop.features.DesktopRecycleBin
+import com.metrolist.desktop.features.DesktopRemoteControlServer
+import com.metrolist.desktop.features.DesktopRoutineEngine
+import com.metrolist.desktop.features.DesktopSettingsHistory
+import com.metrolist.desktop.features.DesktopSkipLearning
+import com.metrolist.desktop.windows.WindowsNativeBridge
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.ArtistItem
@@ -88,6 +108,93 @@ class DesktopAppState {
 
     val preferences = DesktopPreferences(scope)
     val database = DesktopDatabase()
+
+    // Paridad Android -> Windows: puente nativo, cadena DSP 3D/8D, perfiles, dispositivos, rutinas, asistente y bienestar.
+    val windowsBridge = WindowsNativeBridge()
+    val dspChain = DesktopAudioDspChain()
+    private val _dspConfig = MutableStateFlow(DesktopAudioDspConfig())
+    val dspConfig: StateFlow<DesktopAudioDspConfig> = _dspConfig.asStateFlow()
+
+    val deviceProfileManager = WindowsDeviceProfileManager(File(AppPaths.dataDir, "device_profiles.json"))
+    val profileManager = DesktopProfileManager(AppPaths.dataDir)
+    val routineEngine = DesktopRoutineEngine(File(AppPaths.dataDir, "routines.json"))
+    val appLockManager = DesktopAppLockManager(File(AppPaths.dataDir, "app_lock.json"))
+    val linkedDevicesStore = DesktopLinkedDevicesStore(File(AppPaths.dataDir, "linked_devices.json"))
+    val nearbyDiscovery = DesktopNearbyLanDiscovery()
+    val localMusicScanner = DesktopLocalMusicScanner(File(AppPaths.dataDir, "local_tags.json"))
+    val recycleBin = DesktopRecycleBin(File(AppPaths.dataDir, "recycle_bin.json"))
+    val settingsHistory = DesktopSettingsHistory(File(AppPaths.dataDir, "settings_history.json"))
+    val skipLearning = DesktopSkipLearning(File(AppPaths.dataDir, "skip_learning.json"))
+    val hearingCare = DesktopHearingCareTracker(File(AppPaths.dataDir, "hearing_care.json"))
+    val productivityStore = DesktopProductivityStore(File(AppPaths.dataDir, "productivity.json"))
+    val abRepeat = DesktopAbRepeat()
+
+    private val _personalRadioConfig = MutableStateFlow(DesktopPersonalRadioConfig())
+    val personalRadioConfig: StateFlow<DesktopPersonalRadioConfig> = _personalRadioConfig.asStateFlow()
+
+    val micAwareness = DesktopMicAwarenessService(
+        onHazardAlert = { showStatus("Alerta ambiental: sonido fuerte detectado en el entorno") },
+    )
+
+    val luaAssistant = DesktopLuaAssistant(
+        onAction = { action, arg ->
+            when (action) {
+                "play" -> audioPlayer.resume()
+                "pause" -> audioPlayer.pause()
+                "next" -> audioPlayer.next()
+                "previous" -> audioPlayer.previous()
+                "volume_up" -> audioPlayer.setVolume((playbackState.value.volume + 0.1f).coerceAtMost(1f))
+                "volume_down" -> audioPlayer.setVolume((playbackState.value.volume - 0.1f).coerceAtLeast(0f))
+                "spatial_8d_on" -> updateDspConfig { it.copy(spatial8DEnabled = true) }
+                "spatial_8d_off" -> updateDspConfig { it.copy(spatial8DEnabled = false) }
+                "night_mode" -> updateDspConfig { it.copy(nightModeEnabled = arg == "true") }
+                "search_play" -> if (arg.isNotBlank()) navigate(NavDestination.Search(arg))
+            }
+        },
+    )
+
+    val remoteControlServer = DesktopRemoteControlServer(
+        pin = "4826",
+        onCommand = { cmd ->
+            when (cmd) {
+                "play" -> audioPlayer.resume()
+                "pause" -> audioPlayer.pause()
+                "toggle" -> audioPlayer.togglePlayPause()
+                "next" -> audioPlayer.next()
+                "previous" -> audioPlayer.previous()
+            }
+        },
+    )
+
+    fun updateDspConfig(transform: (DesktopAudioDspConfig) -> DesktopAudioDspConfig) {
+        val old = _dspConfig.value
+        val updated = transform(old)
+        _dspConfig.value = updated
+        dspChain.updateConfig(updated)
+        if (old.spatial8DEnabled != updated.spatial8DEnabled) {
+            settingsHistory.recordChange("spatial8DEnabled", old.spatial8DEnabled.toString(), updated.spatial8DEnabled.toString())
+        }
+    }
+
+    fun updatePersonalRadioConfig(transform: (DesktopPersonalRadioConfig) -> DesktopPersonalRadioConfig) {
+        _personalRadioConfig.value = transform(_personalRadioConfig.value)
+    }
+
+    fun refreshAudioDevices() {
+        val devices = windowsBridge.listAudioOutputDevices()
+        deviceProfileManager.updateConnectedDevices(devices)
+        applyActiveDeviceProfile()
+    }
+
+    fun applyActiveDeviceProfile() {
+        val binding = deviceProfileManager.resolveActiveBinding() ?: return
+        binding.eqProfileName?.let { preset ->
+            audioPlayer.applyEqualizerPreset(preset)
+        }
+        binding.spatial8DEnabled?.let { spatial ->
+            updateDspConfig { it.copy(spatial8DEnabled = spatial) }
+        }
+    }
     val backupService = BackupRestoreService(database, preferences)
     val streamResolver = InnerTubeStreamResolver(
         onFormatResolved = { fmt -> database.saveFormat(fmt) },
@@ -1044,6 +1151,10 @@ class DesktopAppState {
         runCatching { streamResolver.close() }
         runCatching { DesktopLastFmService.close() }
         runCatching { smtcManager.shutdown() }
+        runCatching { micAwareness.stop() }
+        runCatching { remoteControlServer.stop() }
+        runCatching { nearbyDiscovery.stopDiscovery() }
+        runCatching { windowsBridge.shutdown() }
         scope.cancel()
     }
 }

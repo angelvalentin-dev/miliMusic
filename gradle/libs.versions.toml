@@ -13,6 +13,10 @@ vlcj = "4.12.1"
 sqliteJdbc = "3.54.1.0"
 jna = "5.19.1"
 coroutinesSwing = "1.11.0"
+orgJson = "20240303"
+luaj = "3.0.1"
+zxing = "3.5.3"
+jmdns = "3.5.9"
 
 [libraries]
 materialKolor = { module = "com.materialkolor:material-kolor", version.ref = "materialKolor" }
@@ -36,6 +40,10 @@ sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqliteJdbc" }
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 compose-icons-core = { module = "org.jetbrains.compose.material:material-icons-core", version.ref = "composeIcons" }
 compose-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "composeMaterial3" }
+org-json = { module = "org.json:json", version.ref = "orgJson" }
+luaj-jse = { module = "org.luaj:luaj-jse", version.ref = "luaj" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+jmdns = { module = "org.jmdns:jmdns", version.ref = "jmdns" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

@@ -101,6 +101,13 @@ import kotlin.math.roundToInt
 private enum class SettingsSection(val label: String) {
     APPEARANCE("Apariencia"),
     PLAYER("Reproductor y Audio"),
+    AUDIO_3D_DSP("Audio 3D y Efectos DSP"),
+    PROFILES_DEVICES("Perfiles y Dispositivos"),
+    ROUTINES("Rutinas"),
+    RADIO_ASSISTANT("Radio, Asistente y Entorno"),
+    REMOTE_NEARBY("Remoto y Sesión cercana"),
+    SECURITY_LOCK("Seguridad y Bloqueo"),
+    WELLBEING_TOOLS("Herramientas y Bienestar"),
     CONTENT("Contenido y Letras"),
     AI("Traducción IA"),
     INTEGRATIONS("Integraciones"),
@@ -1358,6 +1365,14 @@ fun SettingsScreen(appState: DesktopAppState) {
                         }
                     }
                 }
+
+                SettingsSection.AUDIO_3D_DSP -> { item { Audio3DAndDspSettingsSection(appState) } }
+                SettingsSection.PROFILES_DEVICES -> { item { ProfilesAndDevicesSettingsSection(appState) } }
+                SettingsSection.ROUTINES -> { item { RoutinesSettingsSection(appState) } }
+                SettingsSection.RADIO_ASSISTANT -> { item { RadioAssistantAwarenessSettingsSection(appState) } }
+                SettingsSection.REMOTE_NEARBY -> { item { RemoteAndNearbySettingsSection(appState) } }
+                SettingsSection.SECURITY_LOCK -> { item { SecurityAndLockSettingsSection(appState) } }
+                SettingsSection.WELLBEING_TOOLS -> { item { LibraryToolsAndWellbeingSettingsSection(appState) } }
 
                 SettingsSection.ABOUT -> {
                     item {

@@ -230,6 +230,42 @@ fun main() {
                 )
             }
 
+
+            val prodState by appState.productivityStore.state.collectAsState()
+            if (prodState.miniFloatingWindowEnabled) {
+                val pbMini by appState.playbackState.collectAsState()
+                Window(
+                    onCloseRequest = {
+                        appState.productivityStore.update { it.copy(miniFloatingWindowEnabled = false) }
+                    },
+                    title = "miliMusic Mini",
+                    alwaysOnTop = true,
+                    resizable = false,
+                    state = WindowState(size = DpSize(340.dp, 130.dp)),
+                ) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                pbMini.currentSong?.title ?: "Sin reproducción",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { appState.audioPlayer.previous() }) { Text("Ant.") }
+                                OutlinedButton(onClick = { appState.audioPlayer.togglePlayPause() }) {
+                                    Text(if (pbMini.isPlaying) "Pausar" else "Reproducir")
+                                }
+                                OutlinedButton(onClick = { appState.audioPlayer.next() }) { Text("Sig.") }
+                            }
+                        }
+                    }
+                }
+            }
+
             Window(
                 visible = windowVisible,
                 state = windowState,
@@ -269,6 +305,19 @@ fun main() {
                                 appState.openSleepTimerDialog()
                                 true
                             }
+                            event.isCtrlPressed && event.isShiftPressed && event.key == Key.M -> {
+                                val running = appState.micAwareness.isRunning.value
+                                if (running) {
+                                    appState.micAwareness.stop()
+                                    appState.showStatus("Micrófono del asistente detenido")
+                                } else {
+                                    appState.micAwareness.transparencyEnabled = true
+                                    appState.micAwareness.startIfNeeded()
+                                    appState.showStatus("Micrófono del asistente activo (Ctrl+Shift+M para detener)")
+                                }
+                                true
+                            }
+
                             event.isCtrlPressed && event.key == Key.M -> {
                                 appState.audioPlayer.toggleMute()
                                 true

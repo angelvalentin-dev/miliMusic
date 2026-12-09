@@ -43,6 +43,10 @@ dependencies {
     implementation(libs.vlcj)
     implementation(libs.sqlite.jdbc)
     implementation(libs.jna.platform)
+    implementation(libs.org.json)
+    implementation(libs.luaj.jse)
+    implementation(libs.zxing.core)
+    implementation(libs.jmdns)
 
     testImplementation(libs.junit)
     testImplementation(kotlin("test"))
