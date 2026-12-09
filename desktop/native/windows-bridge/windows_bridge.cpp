@@ -4,8 +4,12 @@
 #ifndef _UNICODE
 #define _UNICODE
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 
 #include <windows.h>
+#include <unknwn.h>
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <endpointvolume.h>
@@ -17,18 +21,21 @@
 #include <winrt/Windows.Security.Credentials.UI.h>
 
 #include <atomic>
+#include <cwctype>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
 
-using namespace winrt;
-using namespace Windows::Foundation;
-using namespace Windows::Security::Credentials::UI;
-
 namespace {
 
 using DeviceChangeCallback = void(__stdcall*)();
+
+// PKEY_AudioEndpoint_FormFactor oficial de mmdeviceapi.h (evita LNK2019 por orden de INITGUID).
+constexpr PROPERTYKEY kPkeyAudioEndpointFormFactor = {
+    { 0x1da5d803, 0xd492, 0x4edd, { 0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e } },
+    0
+};
 
 std::mutex g_mutex;
 IMMDeviceEnumerator* g_enumerator = nullptr;
@@ -39,7 +46,7 @@ bool g_comReady = false;
 // Clasifica el tipo de salida de audio según FormFactor y nombre del dispositivo.
 std::wstring ClassifyDeviceType(EndpointFormFactor ff, const std::wstring& name) {
     std::wstring lower = name;
-    for (auto& ch : lower) ch = static_cast<wchar_t>(towlower(ch));
+    for (auto& ch : lower) ch = static_cast<wchar_t>(std::towlower(ch));
     if (lower.find(L"bluetooth") != std::wstring::npos ||
         lower.find(L"airpods") != std::wstring::npos ||
         lower.find(L"buds") != std::wstring::npos ||
@@ -201,7 +208,7 @@ __declspec(dllexport) int __stdcall winbridge_list_audio_devices(wchar_t* buffer
 
                 PROPVARIANT pvFf;
                 PropVariantInit(&pvFf);
-                if (SUCCEEDED(props->GetValue(PKEY_AudioEndpoint_FormFactor, &pvFf)) && pvFf.vt == VT_UI4) {
+                if (SUCCEEDED(props->GetValue(kPkeyAudioEndpointFormFactor, &pvFf)) && pvFf.vt == VT_UI4) {
                     ff = static_cast<EndpointFormFactor>(pvFf.ulVal);
                 }
                 PropVariantClear(&pvFf);
@@ -227,6 +234,7 @@ __declspec(dllexport) int __stdcall winbridge_list_audio_devices(wchar_t* buffer
 // Verifica si Windows Hello está disponible en el equipo.
 __declspec(dllexport) int __stdcall winbridge_hello_available() {
     try {
+        using namespace winrt::Windows::Security::Credentials::UI;
         auto status = UserConsentVerifier::CheckAvailabilityAsync().get();
         return status == UserConsentVerifierAvailability::Available ? 1 : 0;
     } catch (...) {
@@ -237,15 +245,17 @@ __declspec(dllexport) int __stdcall winbridge_hello_available() {
 // Solicita confirmación biométrica Windows Hello vinculada al HWND de la ventana principal.
 __declspec(dllexport) int __stdcall winbridge_hello_verify(HWND hwnd, const wchar_t* message) {
     try {
-        auto interop = get_activation_factory<UserConsentVerifier, IUserConsentVerifierInterop>();
-        hstring msg = message ? hstring(message) : hstring(L"Confirmar identidad en miliMusic");
+        using namespace winrt::Windows::Foundation;
+        using namespace winrt::Windows::Security::Credentials::UI;
+        auto interop = winrt::get_activation_factory<UserConsentVerifier, IUserConsentVerifierInterop>();
+        winrt::hstring msg = message ? winrt::hstring(message) : winrt::hstring(L"Confirmar identidad en miliMusic");
         IAsyncOperation<UserConsentVerificationResult> op{nullptr};
         HWND target = hwnd ? hwnd : GetForegroundWindow();
-        check_hresult(interop->RequestVerificationForWindowAsync(
+        winrt::check_hresult(interop->RequestVerificationForWindowAsync(
             target,
-            static_cast<HSTRING>(get_abi(msg)),
-            guid_of<IAsyncOperation<UserConsentVerificationResult>>(),
-            put_abi(op)));
+            static_cast<HSTRING>(winrt::get_abi(msg)),
+            winrt::guid_of<IAsyncOperation<UserConsentVerificationResult>>(),
+            winrt::put_abi(op)));
         auto res = op.get();
         return res == UserConsentVerificationResult::Verified ? 1 : 0;
     } catch (...) {
@@ -259,7 +269,9 @@ __declspec(dllexport) int __stdcall winbridge_tts_speak(const wchar_t* text, int
     std::lock_guard<std::mutex> lock(g_mutex);
     EnsureCom();
     if (!g_voice) {
-        HRESULT hr = CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_ALL, IID_ISpVoice, reinterpret_cast<void**>(&g_voice));
+        HRESULT hr = CoCreateInstance(
+            __uuidof(SpVoice), nullptr, CLSCTX_ALL,
+            __uuidof(ISpVoice), reinterpret_cast<void**>(&g_voice));
         if (FAILED(hr) || !g_voice) return 0;
     }
     long clampedRate = rate < -10 ? -10 : (rate > 10 ? 10 : rate);
