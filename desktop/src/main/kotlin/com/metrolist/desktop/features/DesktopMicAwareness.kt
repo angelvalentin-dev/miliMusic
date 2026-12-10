@@ -25,6 +25,7 @@ class DesktopHazardDetector(
     var sensitivity: Float = 0.7f,
 ) {
     private var consecutiveHotFrames = 0
+    private var lastAlertMs = 0L
 
     fun analyzeFrame(samples: ShortArray): HazardFrameResult {
         if (samples.isEmpty()) return HazardFrameResult(false, 0f, 0f)
@@ -54,8 +55,16 @@ class DesktopHazardDetector(
         )
     }
 
+    fun shouldEmitAlert(nowMs: Long = System.currentTimeMillis(), triggered: Boolean, cooldownMs: Long = 10_000L): Boolean {
+        if (!triggered) return false
+        if (lastAlertMs != 0L && nowMs - lastAlertMs < cooldownMs) return false
+        lastAlertMs = nowMs
+        return true
+    }
+
     fun reset() {
         consecutiveHotFrames = 0
+        lastAlertMs = 0L
     }
 }
 
@@ -107,8 +116,9 @@ class DesktopMicAwarenessService(
                         val count = read / 2
                         ByteBuffer.wrap(bytes, 0, count * 2).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts, 0, count)
                         if (hazardAlertEnabled) {
-                            val res = detector.analyzeFrame(shorts)
-                            if (res.triggered) onHazardAlert(res)
+                            val frame = if (count == shorts.size) shorts else shorts.copyOf(count)
+                            val res = detector.analyzeFrame(frame)
+                            if (detector.shouldEmitAlert(triggered = res.triggered)) onHazardAlert(res)
                         }
                         if (transparencyEnabled && outLine != null) {
                             val g = transparencyGain.coerceIn(0.1f, 2.0f)

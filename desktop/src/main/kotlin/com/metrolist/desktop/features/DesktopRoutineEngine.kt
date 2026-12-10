@@ -94,6 +94,7 @@ class DesktopRoutineEngine(
     val routines: StateFlow<List<DesktopRoutine>> = _routines.asStateFlow()
 
     private val _history = MutableStateFlow<List<DesktopRoutineHistoryEntry>>(emptyList())
+    private val activeMatchedIds = mutableSetOf<String>()
     val history: StateFlow<List<DesktopRoutineHistoryEntry>> = _history.asStateFlow()
 
     init {
@@ -122,6 +123,21 @@ class DesktopRoutineEngine(
             if (!routine.enabled || routine.conditions.isEmpty()) return@filter false
             routine.conditions.all { cond -> matchesCondition(cond, routine.id, nowMin, context) }
         }
+    }
+
+    // Evalúa rutinas por flanco de subida para no repetir el mismo disparo mientras la condición sigue activa.
+    fun evaluateEdgeTriggered(context: DesktopRoutineContext): List<DesktopRoutine> {
+        val matched = evaluate(context)
+        val nonManualMatchedIds = matched
+            .filter { r -> r.conditions.none { it is DesktopRoutineCondition.ManualOnly } }
+            .map { it.id }
+            .toSet()
+        val newlyTriggered = matched.filter { r ->
+            r.id == context.manualTriggerId || r.id !in activeMatchedIds
+        }
+        activeMatchedIds.clear()
+        activeMatchedIds.addAll(nonManualMatchedIds)
+        return newlyTriggered
     }
 
     fun recordTrigger(routine: DesktopRoutine) {

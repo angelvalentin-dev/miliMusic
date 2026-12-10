@@ -16,6 +16,8 @@ class VlcPcmAudioPipeline(
     private val dspChain: DesktopAudioDspChain,
     private val sampleRate: Int = 48000,
     private val channels: Int = 2,
+    private val volumeScaleProvider: () -> Float = { 1f },
+    private val mutedProvider: () -> Boolean = { false },
 ) {
     interface AudioPlayCallback : Callback {
         fun invoke(data: Pointer?, samples: Pointer?, count: Int, pts: Long)
@@ -57,6 +59,7 @@ class VlcPcmAudioPipeline(
 
             samples.read(0L, pcmScratch, 0, totalSamples)
             dspChain.processStereoInterleaved(pcmScratch, count)
+            applyGainToPcm(pcmScratch, totalSamples, volumeScaleProvider(), mutedProvider())
 
             val bb = ByteBuffer.wrap(byteScratch, 0, totalBytes).order(ByteOrder.LITTLE_ENDIAN)
             bb.asShortBuffer().put(pcmScratch, 0, totalSamples)
@@ -93,8 +96,12 @@ class VlcPcmAudioPipeline(
         }
     }
 
-    // Conecta callbacks nativos de audio en LibVLC cuando el reproductor se inicializa con DSP activo.
+    // Conecta callbacks nativos de audio en LibVLC solo si existe salida Java Sound compatible.
     fun attachTo(mediaPlayer: MediaPlayer): Boolean {
+        val format = AudioFormat(sampleRate.toFloat(), 16, channels, true, false)
+        if (!runCatching { AudioSystem.isLineSupported(DataLine.Info(SourceDataLine::class.java, format)) }.getOrDefault(false)) {
+            return false
+        }
         return runCatching {
             val mpPtrField = MediaPlayer::class.java.getDeclaredField("mediaPlayerInstance")
             mpPtrField.isAccessible = true
@@ -145,5 +152,22 @@ class VlcPcmAudioPipeline(
             outputLine = null
         }
         attached = false
+    }
+
+    companion object {
+        // Aplica volumen y silencio sobre muestras PCM16 porque libvlc_audio_set_callbacks omite el control de volumen interno de VLC.
+        fun applyGainToPcm(samples: ShortArray, count: Int, volumeScale: Float, muted: Boolean) {
+            val n = count.coerceAtMost(samples.size)
+            if (muted || volumeScale <= 0.0001f) {
+                for (i in 0 until n) samples[i] = 0
+                return
+            }
+            if (kotlin.math.abs(volumeScale - 1f) < 0.001f) return
+            val gain = volumeScale.coerceIn(0f, 1.5f)
+            for (i in 0 until n) {
+                val scaled = (samples[i] * gain).toInt().coerceIn(-32768, 32767)
+                samples[i] = scaled.toShort()
+            }
+        }
     }
 }

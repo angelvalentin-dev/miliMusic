@@ -460,14 +460,8 @@ fun RoutinesSettingsSection(appState: DesktopAppState) {
                     appState.showStatus("Rutina '${r.name}' guardada")
                 }) { Text("Guardar rutina") }
                 OutlinedButton(onClick = {
-                    val ctx = DesktopRoutineContext(
-                        wifiSsid = appState.windowsBridge.currentWifiSsid(),
-                        foregroundProcess = appState.windowsBridge.foregroundProcessName(),
-                        connectedDeviceKeys = appState.deviceProfileManager.connectedDevices.value.map { it.key }.toSet(),
-                    )
-                    val hits = appState.routineEngine.evaluate(ctx)
-                    hits.forEach { appState.routineEngine.recordTrigger(it) }
-                    appState.showStatus("Evaluación completada: ${hits.size} rutina(s) activa(s)")
+                    val count = appState.evaluateRoutinesNow(edgeOnly = false)
+                    appState.showStatus("Evaluación completada: $count rutina(s) ejecutada(s)")
                 }) { Text("Evaluar ahora") }
             }
             routines.forEach { r ->

@@ -14,6 +14,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URLDecoder
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import javax.jmdns.JmDNS
 import javax.jmdns.ServiceEvent
@@ -51,6 +52,7 @@ class DesktopRemoteControlServer(
     private val onCommand: (String) -> Unit,
 ) {
     private var server: HttpServer? = null
+    private var executor: ExecutorService? = null
     private var jmdns: JmDNS? = null
 
     val boundPort: Int
@@ -71,7 +73,8 @@ class DesktopRemoteControlServer(
                 return@createContext
             }
             onCommand(action)
-            val ok = """{"ok":true,"action":"$action"}""".toByteArray()
+            val escapedAction = action.replace("\\", "\\\\").replace("\"", "\\\"")
+            val ok = """{"ok":true,"action":"$escapedAction"}""".toByteArray()
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(200, ok.size.toLong())
             exchange.responseBody.use { it.write(ok) }
@@ -82,7 +85,9 @@ class DesktopRemoteControlServer(
             exchange.sendResponseHeaders(200, ok.size.toLong())
             exchange.responseBody.use { it.write(ok) }
         }
-        http.executor = Executors.newCachedThreadPool()
+        val exec = Executors.newCachedThreadPool { r -> Thread(r, "miliMusic-remote-http").apply { isDaemon = true } }
+        executor = exec
+        http.executor = exec
         http.start()
         server = http
 
@@ -105,6 +110,8 @@ class DesktopRemoteControlServer(
         jmdns = null
         runCatching { server?.stop(0) }
         server = null
+        runCatching { executor?.shutdownNow() }
+        executor = null
     }
 
     private fun parseQuery(raw: String): Map<String, String> =

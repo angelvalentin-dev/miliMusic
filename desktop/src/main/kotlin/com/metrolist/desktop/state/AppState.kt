@@ -55,6 +55,9 @@ import com.metrolist.desktop.features.DesktopProductivityStore
 import com.metrolist.desktop.features.DesktopProfileManager
 import com.metrolist.desktop.features.DesktopRecycleBin
 import com.metrolist.desktop.features.DesktopRemoteControlServer
+import com.metrolist.desktop.features.DesktopRoutine
+import com.metrolist.desktop.features.DesktopRoutineAction
+import com.metrolist.desktop.features.DesktopRoutineContext
 import com.metrolist.desktop.features.DesktopRoutineEngine
 import com.metrolist.desktop.features.DesktopSettingsHistory
 import com.metrolist.desktop.features.DesktopSkipLearning
@@ -195,6 +198,32 @@ class DesktopAppState {
             updateDspConfig { it.copy(spatial8DEnabled = spatial) }
         }
     }
+
+    // Ejecuta las acciones de una rutina activada y registra el evento en el historial.
+    fun executeRoutine(routine: DesktopRoutine) {
+        routine.actions.forEach { action ->
+            when (action) {
+                is DesktopRoutineAction.SetEqPreset -> audioPlayer.applyEqualizerPreset(action.presetName)
+                is DesktopRoutineAction.EnableSpatial8D -> updateDspConfig { it.copy(spatial8DEnabled = action.enabled) }
+                is DesktopRoutineAction.SetNightMode -> updateDspConfig { it.copy(nightModeEnabled = action.enabled) }
+                is DesktopRoutineAction.SetVolume -> audioPlayer.setVolume(action.volume.coerceIn(0f, 1f))
+                is DesktopRoutineAction.SwitchProfile -> profileManager.switchProfile(action.profileId)
+                is DesktopRoutineAction.PlayPlaylist -> navigate(NavDestination.Playlist(action.playlistId, isLocal = false))
+            }
+        }
+        routineEngine.recordTrigger(routine)
+    }
+
+    fun evaluateRoutinesNow(edgeOnly: Boolean = false): Int {
+        val ctx = DesktopRoutineContext(
+            wifiSsid = windowsBridge.currentWifiSsid(),
+            foregroundProcess = windowsBridge.foregroundProcessName(),
+            connectedDeviceKeys = deviceProfileManager.connectedDevices.value.map { it.key }.toSet(),
+        )
+        val hits = if (edgeOnly) routineEngine.evaluateEdgeTriggered(ctx) else routineEngine.evaluate(ctx)
+        hits.forEach { executeRoutine(it) }
+        return hits.size
+    }
     val backupService = BackupRestoreService(database, preferences)
     val streamResolver = InnerTubeStreamResolver(
         onFormatResolved = { fmt -> database.saveFormat(fmt) },
@@ -233,6 +262,7 @@ class DesktopAppState {
         },
         onSeekBroadcast = { pos -> listenTogetherManager.broadcastHostSeek(pos) },
         onQueueBroadcast = { queue, _ -> listenTogetherManager.broadcastHostQueue(queue) },
+        dspChain = dspChain,
     )
 
     val downloadManager = DownloadManager(
@@ -375,6 +405,18 @@ class DesktopAppState {
     }
 
     init {
+        // Inicia monitoreo en vivo de salidas de audio WASAPI y evaluación periódica de rutinas por flanco.
+        scope.launch { runCatching { refreshAudioDevices() } }
+        windowsBridge.startAudioDeviceWatcher {
+            scope.launch { runCatching { refreshAudioDevices() } }
+        }
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(30_000L)
+                runCatching { evaluateRoutinesNow(edgeOnly = true) }
+            }
+        }
+
         var appliedInitialSettings = false
         scope.launch {
             preferences.settingsFlow.collectLatest { st ->
@@ -416,6 +458,10 @@ class DesktopAppState {
             var scrobbledCurrentSong = false
             var reportedYtmPlayback = false
             var currentSongStartedEpochSec = 0L
+            var lastAbLoopMs = 0L
+            var lastHearingTickMs = System.currentTimeMillis()
+            var pendingHearingSec = 0L
+            var hearingWarnedThisSession = false
 
             audioPlayer.state.collectLatest { pb ->
                 val song = pb.currentSong
@@ -424,6 +470,7 @@ class DesktopAppState {
                 val playingChanged = pb.isPlaying != lastPlaying
 
                 if (trackChanged) {
+                    abRepeat.clear()
                     lastSongId = song?.id
                     scrobbledCurrentSong = false
                     reportedYtmPlayback = false
@@ -460,7 +507,33 @@ class DesktopAppState {
                 }
 
                 // Report YTM remote playback history after 10s of real playback
-                if (!reportedYtmPlayback && song != null && pb.isPlaying && pb.accumulatedPlayMs >= 10_000L && st.isLoggedIn && !st.pauseListenHistory) {
+                // Repetición A-B automática en reproducción activa.
+                val nowLoopMs = System.currentTimeMillis()
+                if (pb.isPlaying && abRepeat.shouldLoopBack(pb.positionMs) && nowLoopMs - lastAbLoopMs > 1_000L) {
+                    lastAbLoopMs = nowLoopMs
+                    abRepeat.pointAMs?.let { audioPlayer.seekTo(it) }
+                }
+
+                // Registro de cuidado auditivo (acumula cada 15s de reproducción real).
+                if (pb.isPlaying) {
+                    val deltaSec = ((nowLoopMs - lastHearingTickMs) / 1000L).coerceIn(0L, 5L)
+                    if (deltaSec > 0L) {
+                        pendingHearingSec += deltaSec
+                        lastHearingTickMs = nowLoopMs
+                        if (pendingHearingSec >= 15L) {
+                            hearingCare.addListeningSeconds(pendingHearingSec, pb.volume)
+                            pendingHearingSec = 0L
+                            if (!hearingWarnedThisSession && hearingCare.isWarningActive()) {
+                                hearingWarnedThisSession = true
+                                showStatus("Aviso de cuidado auditivo: llevas bastante tiempo escuchando a volumen alto")
+                            }
+                        }
+                    }
+                } else {
+                    lastHearingTickMs = nowLoopMs
+                }
+
+                if (!reportedYtmPlayback && song != null && pb.isPlaying && pb.accumulatedPlayMs >= 10_000L && st.isLoggedIn && !st.pauseListenHistory && !appLockManager.isPrivateSession()) {
                     reportedYtmPlayback = true
                     val trackingUrl = streamResolver.getCachedStream(song.id)?.playbackTrackingUrl
                     if (!trackingUrl.isNullOrBlank()) {

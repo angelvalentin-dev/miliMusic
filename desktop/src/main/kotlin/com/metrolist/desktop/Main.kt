@@ -29,7 +29,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,6 +65,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -159,6 +162,8 @@ fun main() {
             val windowState = remember { WindowState(size = DpSize(1280.dp, 820.dp)) }
             var awtWindowRef by remember { mutableStateOf<ComposeWindow?>(null) }
 
+            var isAppUnlocked by remember { mutableStateOf(!appState.appLockManager.isLockEnabled()) }
+
             fun restoreWindowToFront() {
                 SwingUtilities.invokeLater {
                     windowVisible = true
@@ -168,8 +173,12 @@ fun main() {
                         if ((win.extendedState and Frame.ICONIFIED) != 0) {
                             win.extendedState = win.extendedState and Frame.ICONIFIED.inv()
                         }
+                        // En Windows, alternar alwaysOnTop brevemente evita el bloqueo de foco en segundo plano.
+                        val prevAlwaysOnTop = win.isAlwaysOnTop
+                        runCatching { win.isAlwaysOnTop = true }
                         win.toFront()
                         win.requestFocus()
+                        runCatching { win.isAlwaysOnTop = prevAlwaysOnTop }
                     }
                 }
             }
@@ -232,7 +241,8 @@ fun main() {
 
 
             val prodState by appState.productivityStore.state.collectAsState()
-            if (prodState.miniFloatingWindowEnabled) {
+            val miniWindowState = remember { WindowState(size = DpSize(340.dp, 130.dp)) }
+            if (isAppUnlocked && prodState.miniFloatingWindowEnabled) {
                 val pbMini by appState.playbackState.collectAsState()
                 Window(
                     onCloseRequest = {
@@ -241,7 +251,7 @@ fun main() {
                     title = "miliMusic Mini",
                     alwaysOnTop = true,
                     resizable = false,
-                    state = WindowState(size = DpSize(340.dp, 130.dp)),
+                    state = miniWindowState,
                 ) {
                     Surface(modifier = Modifier.fillMaxSize()) {
                         Column(
@@ -279,7 +289,7 @@ fun main() {
                     }
                 },
                 onPreviewKeyEvent = { event ->
-                    if (event.type == KeyEventType.KeyDown) {
+                    if (!isAppUnlocked) false else if (event.type == KeyEventType.KeyDown) {
                         when {
                             event.isCtrlPressed && event.key == Key.F -> {
                                 appState.navigate(NavDestination.Search())
@@ -351,6 +361,7 @@ fun main() {
                     } else false
                 },
                 onKeyEvent = { event ->
+                    if (!isAppUnlocked) return@Window false
                     val dest = appState.currentDestination.value
                     val allowSpaceShortcut = !appState.hasOpenDialog &&
                         dest !is NavDestination.Search &&
@@ -395,7 +406,11 @@ fun main() {
                     pureBlack = settings.pureBlack,
                     seedColor = seedColor,
                 ) {
-                    DesktopShell(appState)
+                    if (isAppUnlocked) {
+                        DesktopShell(appState)
+                    } else {
+                        AppLockGate(appState = appState, onUnlocked = { isAppUnlocked = true })
+                    }
                 }
             }
         }
@@ -670,4 +685,96 @@ private fun DesktopShell(appState: DesktopAppState) {
     LyricsToolsDialog(appState)
     TimeTransferDialog(appState)
     ChangelogAndUpdateDialog(appState)
+}
+
+@Composable
+private fun AppLockGate(
+    appState: DesktopAppState,
+    onUnlocked: () -> Unit,
+) {
+    val sec by appState.appLockManager.state.collectAsState()
+    var pinInput by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.width(380.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "miliMusic bloqueado",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        "Ingresa tu PIN o usa Windows Hello para continuar.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (sec.pinEnabled) {
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = { pinInput = it.filter { ch -> ch.isDigit() }.take(8) },
+                            label = { Text("PIN (4 a 8 dígitos)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                val waitMs = appState.appLockManager.remainingLockoutMs()
+                                if (waitMs > 0L) {
+                                    errorMsg = "Espera ${(waitMs + 999L) / 1000L} s antes de volver a intentar."
+                                } else if (appState.appLockManager.verifyPin(pinInput)) {
+                                    pinInput = ""
+                                    errorMsg = null
+                                    onUnlocked()
+                                } else {
+                                    val newWait = appState.appLockManager.remainingLockoutMs()
+                                    errorMsg = if (newWait > 0L) {
+                                        "PIN incorrecto. Bloqueado por ${(newWait + 999L) / 1000L} s."
+                                    } else {
+                                        "PIN incorrecto."
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Desbloquear con PIN")
+                        }
+                    }
+                    if (sec.windowsHelloEnabled) {
+                        OutlinedButton(
+                            onClick = {
+                                if (appState.windowsBridge.verifyWindowsHello("Desbloquear miliMusic")) {
+                                    errorMsg = null
+                                    onUnlocked()
+                                } else {
+                                    errorMsg = "No se pudo verificar con Windows Hello."
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Desbloquear con Windows Hello")
+                        }
+                    }
+                    errorMsg?.let { msg ->
+                        Text(
+                            msg,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

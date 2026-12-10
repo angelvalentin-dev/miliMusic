@@ -129,6 +129,7 @@ class DesktopAudioPlayer(
     private val onEqPersist: (Boolean, String, Float, List<Float>) -> Unit = { _, _, _, _ -> },
     private val onSeekBroadcast: (Long) -> Unit = {},
     private val onQueueBroadcast: (List<DesktopSong>, Int) -> Unit = { _, _ -> },
+    private val dspChain: DesktopAudioDspChain? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(PlaybackState())
@@ -139,6 +140,7 @@ class DesktopAudioPlayer(
     private var audioComponent: AudioPlayerComponent? = null
     private var mediaPlayer: MediaPlayer? = null
     private var vlcEqualizer: Equalizer? = null
+    private var pcmPipeline: VlcPcmAudioPipeline? = null
     private var positionJob: Job? = null
     private var playTrackJob: Job? = null
     @Volatile private var recordedCurrentPlay: Boolean = false
@@ -253,6 +255,16 @@ class DesktopAudioPlayer(
             mediaPlayerFactory = factory
             audioComponent = component
             mediaPlayer = player
+            if (dspChain != null) {
+                val pipe = VlcPcmAudioPipeline(
+                    dspChain = dspChain,
+                    volumeScaleProvider = { effectiveVolumeScale() },
+                    mutedProvider = { _state.value.isMuted },
+                )
+                if (pipe.attachTo(player)) {
+                    pcmPipeline = pipe
+                }
+            }
             vlcEqualizer = runCatching { factory.equalizer().newEqualizer() }.getOrNull()
             applyVolumeToPlayer()
             applySpeedToPlayer()
@@ -1051,10 +1063,15 @@ class DesktopAudioPlayer(
         applyVolumeToPlayer()
     }
 
+    private fun effectiveVolumeScale(): Float {
+        val st = _state.value
+        return (st.volume * st.normalizationGain * crossfadeScale * sleepFadeScale).coerceIn(0f, 1.25f)
+    }
+
     private fun applyVolumeToPlayer() {
         val player = mediaPlayer ?: return
         val st = _state.value
-        val effective = (st.volume * st.normalizationGain * crossfadeScale * sleepFadeScale).coerceIn(0f, 1.25f)
+        val effective = effectiveVolumeScale()
         val vlcVolume = if (st.isMuted) 0 else (effective * 100f).roundToInt().coerceIn(0, 125)
         runCatching {
             player.audio().setMute(st.isMuted)
@@ -1094,6 +1111,8 @@ class DesktopAudioPlayer(
         scope.cancel()
         runCatching { mediaPlayer?.audio()?.setEqualizer(null) }
         runCatching { mediaPlayer?.controls()?.stop() }
+        runCatching { pcmPipeline?.close() }
+        pcmPipeline = null
         runCatching { audioComponent?.release() }
         runCatching { mediaPlayerFactory?.release() }
         vlcEqualizer = null
